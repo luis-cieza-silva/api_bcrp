@@ -521,8 +521,8 @@ wheels = [
 
 [[package]]
 name = "perudatos"
-version = "0.2.0"
-source = { editable = "../perudatos" }
+version = "0.3.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
     { name = "pandas" },
@@ -530,20 +530,9 @@ dependencies = [
     { name = "pyarrow" },
     { name = "tqdm" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "certifi", specifier = ">=2024.2" },
-    { name = "pandas", specifier = ">=2.2" },
-    { name = "polars", specifier = ">=2.0" },
-    { name = "pyarrow", specifier = ">=17" },
-    { name = "tqdm", specifier = ">=4.66" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "pytest", specifier = ">=8" },
-    { name = "ruff", specifier = ">=0.8" },
+sdist = { url = "https://files.pythonhosted.org/packages/70/1d/24b47f95aae656074c7880f46a839321ba339d9f1814abba4f9eea9bd232/perudatos-0.3.0.tar.gz", hash = "sha256:7cbffba9d51cba0b3fbf040699785772325116c16e5c35d487e9099ad3b86525", size = 27434, upload-time = "2026-12-11T22:08:44.715Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/aa/d4/0c10ae3242ce0d2eac4122017fa4016fead6c217df6de84285c288188ae1/perudatos-0.3.0-py3-none-any.whl", hash = "sha256:9bb557a83abce67d38c068fd46263f31c5f31d53a97ae1153a1604c3d190612b", size = 32726, upload-time = "2026-12-11T22:08:43.872Z" },
 ]
 
 [[package]]
@@ -1034,7 +1023,7 @@ dev = [
 requires-dist = [
     { name = "openpyxl", specifier = ">=3.1" },
     { name = "pandas", specifier = ">=2.2" },
-    { name = "perudatos", editable = "../perudatos" },
+    { name = "perudatos", specifier = ">=0.3" },
     { name = "plotly", specifier = ">=6.0" },
     { name = "streamlit", specifier = ">=1.50" },
 ]
