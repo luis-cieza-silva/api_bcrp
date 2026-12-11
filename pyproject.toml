@@ -7,7 +7,7 @@ requires-python = ">=3.12"
 dependencies = [
     "openpyxl>=3.1",
     "pandas>=2.2",
-    "perudatos",
+    "perudatos>=0.3",
     "plotly>=6.0",
     "streamlit>=1.50",
 ]
@@ -20,9 +20,6 @@ dev = [
 
 [tool.uv]
 package = false
-
-[tool.uv.sources]
-perudatos = { path = "../perudatos", editable = true }
 
 [tool.ruff]
 line-length = 100
