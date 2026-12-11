@@ -1,275 +1,303 @@
-import os
+"""Tablero de series del BCRP. Corre con: uv run streamlit run app.py"""
+
+from __future__ import annotations
+
+import io
+import re
+
 import pandas as pd
 import streamlit as st
+from perudatos.core.errors import PerudatosError
 
-from api_bcrp import obtener_dataframe_bcrp
-from metadata import actualizar_metadata
-import requests
-import numpy as np
-
-# --- Config de página ---
-st.set_page_config(page_title="BCRP - API", page_icon="📊", layout="wide")
-
-# --- Rutas ---
-RUTA_CSV_LINKS = "master_categorias_urls.csv"
-RUTA_METADATA = "metadata.csv"
-
-# --- Cache lectura metadata ---x
-@st.cache_data
-def cargar_series(ruta: str) -> pd.DataFrame:
-    return pd.read_csv(ruta)
-
-# --- Header ---
-st.markdown(
-    """
-<div style='text-align:center;padding:1rem;background:linear-gradient(90deg,#1f77b4,#ff7f0e);border-radius:10px;margin-bottom:1rem;'>
-  <h1 style='color:#fff;margin:0;'>📊 BCRP - API</h1>
-  <p style='color:#fff;margin:0;font-size:18px;'>Consulta y visualiza series estadísticas del BCRP</p>
-</div>
-""",
-    unsafe_allow_html=True
+from tablero import catalogo as cat
+from tablero import graficos
+from tablero.datos import descargar
+from tablero.transformar import (
+    FRECUENCIAS,
+    METODOS,
+    TRANSFORMACIONES,
+    a_frecuencia,
+    correlacion,
+    frecuencia_de,
+    frecuencias_posibles,
+    transformar,
 )
 
-# --- Expander: Sobre el proyecto ---
-with st.expander("ℹ️ Sobre el proyecto", expanded=False):
-    st.markdown(
-        """
-**API BCRP** permite acceder y visualizar información de las series estadísticas del **Banco Central de Reserva del Perú (BCRP)** a través de su API pública.
+MAX_SERIES = 8
+POR_DEFECTO = ["PN01273PM", "PD12301MD"]  # inflación a 12 meses y tasa de referencia
+CODIGO = re.compile(r"[A-Z]{2}\d{5}[A-Z]{2}")
+DATERO = "https://datero-hub.com"
+PERUDATOS = "https://github.com/luis-cieza-silva/perudatos"
 
-**Características:**
-- Selección por categoría
-- Múltiples series simultáneas
-- Metadatos visibles
-- Gráfico de líneas automático
-- Exportación visual rápida
-"""
-    )
-
-# --- Expander: Función principal (solo ejemplo legible, sin incrustar la app dentro) ---
-with st.expander("🛠️ Función para extraer datos del BCRP", expanded=False):
-    st.code(
-        """import pandas as pd
-import requests
-import numpy as np
-        
-
-def obtener_dataframe_bcrp(codigo_serie, periodo_inicial, periodo_final):
-    url_base = 'https://estadisticas.bcrp.gob.pe/estadisticas/series/api/'
-    formato_salida = 'json'
-    url = f"{url_base}{codigo_serie}/{formato_salida}/{periodo_inicial}/{periodo_final}"
-
-    response = requests.get(url)
-    if response.status_code == 200:
-        try:
-            consulta = response.json()
-        except ValueError:
-            raise Exception('Error: La consulta no devolvió un JSON')
-    else:
-        raise Exception('Error en la consulta')
-
-    columns = consulta.get('config', {}).get('series', [])
-    nombres_columnas = [i.get('name') for i in columns]
-
-    datos = consulta.get('periods', [])
-    periodo = [i.get('name') for i in datos]
-    valores = [i.get('values') for i in datos]
-
-    dataset = {'Periodo': periodo, 'series': valores}
-    df = pd.DataFrame(dataset)
-    if nombres_columnas:
-        df[nombres_columnas] = df['series'].to_list()
-        df.drop(columns=['series'], inplace=True)
-        df.replace('n.d.', np.nan, inplace=True)
-        columns_to_float = df.columns[1:]
-        df[columns_to_float] = df[columns_to_float].astype(float)
-        return df
-    else:
-        raise Exception("No se encontraron nombres de columnas en la respuesta.")
+st.set_page_config(page_title="Tablero BCRP", page_icon="📈", layout="wide")
+st.markdown(
+    """
+<style>
+  .block-container {padding-top: 2rem; max-width: 1400px;}
+  [data-testid="stMetric"] {background: #F6F8FB; border: 1px solid #E6EAF0;
+      border-radius: 10px; padding: 0.8rem 1rem;}
+  [data-testid="stMetricLabel"] p {font-size: 0.85rem; color: #4A5565;}
+  .encabezado h1 {margin-bottom: 0; font-size: 2rem;}
+  .encabezado p {color: #5C6B73; margin-top: 0.2rem;}
+</style>
 """,
-        language="python"
+    unsafe_allow_html=True,
+)
+
+
+@st.cache_data(show_spinner=False)
+def cargar_catalogo() -> pd.DataFrame:
+    return cat.cargar()
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def bajar(codigos: tuple[str, ...], inicio: str, fin: str):
+    tablas = descargar(codigos, inicio, fin)
+    nombres = {k: v for df in tablas.values() for k, v in df.attrs.get("names", {}).items()}
+    return tablas, nombres
+
+
+catalogo = cargar_catalogo()
+if "seleccion" not in st.session_state:
+    st.session_state.seleccion = POR_DEFECTO.copy()
+
+
+def agregar_codigos() -> None:
+    texto = st.session_state.codigos_manual.upper()
+    nuevos = [c for c in re.split(r"[\s,;\-]+", texto) if c]
+    malos = [c for c in nuevos if not CODIGO.fullmatch(c)]
+    if malos:
+        st.session_state.aviso = f"No parecen códigos del BCRP: {', '.join(malos)}."
+        return
+    actual = st.session_state.seleccion
+    st.session_state.seleccion = (actual + [c for c in nuevos if c not in actual])[:MAX_SERIES]
+    st.session_state.codigos_manual = ""
+
+
+def etiqueta(codigo: str) -> str:
+    if codigo in catalogo.index:
+        return cat.etiqueta(catalogo.loc[codigo])
+    return f"{codigo} (fuera del catálogo)"
+
+
+# --- Barra lateral: series -------------------------------------------------------------
+with st.sidebar:
+    st.header("Series")
+    busqueda = st.text_input("Buscar", placeholder="inflación, cobre, tipo de cambio…")
+    filtrado = cat.buscar(catalogo, busqueda)
+    c1, c2 = st.columns(2)
+    categorias = ["Todas", *sorted(filtrado["categoria"].unique())]
+    categoria = c1.selectbox("Categoría", categorias)
+    if categoria != "Todas":
+        filtrado = filtrado[filtrado["categoria"] == categoria]
+    periodicidades = [
+        "Todas",
+        *[p for p in FRECUENCIAS.values() if p in set(filtrado["periodicidad"])],
+    ]
+    periodicidad = c2.selectbox("Periodicidad", periodicidades)
+    if periodicidad != "Todas":
+        filtrado = filtrado[filtrado["periodicidad"] == periodicidad]
+    subcategorias = ["Todas", *sorted(filtrado["subcategoria"].unique())]
+    subcategoria = st.selectbox("Subcategoría", subcategorias)
+    if subcategoria != "Todas":
+        filtrado = filtrado[filtrado["subcategoria"] == subcategoria]
+
+    opciones = list(dict.fromkeys([*st.session_state.seleccion, *filtrado["codigo"][:400]]))
+    st.multiselect(
+        f"Elige hasta {MAX_SERIES} series ({len(filtrado):,} encontradas)".replace(",", " "),
+        opciones,
+        key="seleccion",
+        format_func=etiqueta,
+        max_selections=MAX_SERIES,
     )
+    with st.expander("Agregar por código"):
+        st.text_input("Códigos", key="codigos_manual", placeholder="PN38714BM PN01652XM")
+        st.button("Agregar", on_click=agregar_codigos)
+        if aviso := st.session_state.pop("aviso", None):
+            st.warning(aviso)
+        st.caption(f"¿No encuentras una serie? Búscala en [Datero]({DATERO}).")
 
-# --- Disponibilidad / actualización de metadata ---
-st.markdown("### 🗂️ Disponibilidad de series")
-col_upd, col_note = st.columns([1, 4])
-with col_upd:
-    if st.button("🔄 Actualizar metadata"):
-        with st.spinner("Descargando metadata..."):
-            try:
-                actualizar_metadata(RUTA_CSV_LINKS, RUTA_METADATA)
-                st.success("Metadata actualizada.")
-                st.cache_data.clear()
-            except Exception as e:
-                st.error(f"Error actualizando metadata: {e}")
-with col_note:
-    st.info("Si es tu primera vez, presiona **Actualizar metadata** para cargar la disponibilidad de series.")
+seleccion: list[str] = st.session_state.seleccion
 
-# Validaciones de metadata
-if not os.path.exists(RUTA_METADATA):
-    st.warning("No existe **metadata.csv**. Actualiza para continuar.")
+# --- Encabezado ------------------------------------------------------------------------
+st.markdown(
+    f"""
+<div class="encabezado">
+  <h1>📈 Tablero de series del BCRP</h1>
+  <p>Mira, transforma y cruza series del Banco Central de Reserva del Perú.
+  Datos en vivo de su API con <a href="{PERUDATOS}">perudatos</a>.</p>
+</div>
+""",
+    unsafe_allow_html=True,
+)
+
+if not seleccion:
+    st.info("Elige una o más series en la barra lateral para empezar.")
     st.stop()
 
+# --- Barra lateral: periodo y transformaciones -----------------------------------------
+en_catalogo = catalogo.loc[[c for c in seleccion if c in catalogo.index]]
+hoy = pd.Timestamp.today()
+anio_min = int(en_catalogo["inicio"].min().year) if not en_catalogo.empty else 1990
+anio_max = int(en_catalogo["fin"].max().year) if not en_catalogo.empty else hoy.year
+anio_max = max(anio_max, anio_min)
+frecuencias = [frecuencia_de(c) for c in seleccion]
+posibles = frecuencias_posibles(frecuencias)
+
+with st.sidebar:
+    st.header("Ajustes")
+    desde, hasta = st.slider(
+        "Años",
+        min_value=anio_min,
+        max_value=anio_max,
+        value=(max(anio_min, anio_max - 15), anio_max),
+    )
+    destino = st.selectbox(
+        "Frecuencia común",
+        posibles,
+        format_func=lambda f: FRECUENCIAS[f],
+        help="Para cruzar series de distinta periodicidad, se llevan a la menos frecuente.",
+    )
+    metodo = "promedio"
+    if any(f != destino for f in frecuencias):
+        metodo = st.selectbox("Cómo agrupar", list(METODOS), format_func=METODOS.get)
+    tipo = st.selectbox("Transformación", list(TRANSFORMACIONES), format_func=TRANSFORMACIONES.get)
+    ventana = 3
+    if tipo == "promedio_movil":
+        ventana = st.number_input("Periodos del promedio", min_value=2, max_value=60, value=3)
+
+# --- Datos -----------------------------------------------------------------------------
+# Se pide un año antes para que la variación interanual tenga con qué comparar.
+inicio = f"{desde - 1 if tipo in ('var_anual', 'var_periodo') else desde}-01-01"
 try:
-    df_series = cargar_series(RUTA_METADATA)
-except Exception as e:
-    st.error(f"No se pudo leer {RUTA_METADATA}: {e}")
+    with st.spinner("Consultando al BCRP…"):
+        tablas, nombres_api = bajar(tuple(seleccion), inicio, f"{hasta}-12-31")
+except PerudatosError as error:
+    st.error(f"{error}\n\nQuita la serie de la lista de la izquierda para seguir.")
     st.stop()
 
-requeridas = {"categoria", "nombre_serie", "codigo", "fecha_inicio", "fecha_fin", "periodicidad"}
-faltantes = requeridas - set(df_series.columns)
-if faltantes:
-    st.error(f"Faltan columnas en metadata: {', '.join(sorted(faltantes))}")
+partes = [a_frecuencia(df, f, destino, metodo) for f, df in tablas.items()]
+nivel = pd.concat(partes, axis=1).sort_index()[seleccion]
+datos = transformar(nivel, tipo, destino, ventana)
+datos = datos[datos.index >= pd.Timestamp(f"{desde}-01-01")].dropna(how="all")
+
+
+def nombre(codigo: str) -> str:
+    if codigo in catalogo.index:
+        return cat.nombre_corto(catalogo.loc[codigo])
+    return nombres_api.get(codigo, codigo)
+
+
+nombres = {c: nombre(c) for c in seleccion}
+
+if datos.empty:
+    st.warning("Las series elegidas no tienen datos en ese periodo.")
     st.stop()
 
-# --- Selección de series ---
-st.markdown("### 🔍 Selección de series")
-col_cat, col_series = st.columns([1, 2])
+# --- Indicadores -----------------------------------------------------------------------
+columnas = st.columns(min(len(seleccion), 4))
+for i, codigo in enumerate(seleccion):
+    serie = datos[codigo].dropna()
+    with columnas[i % len(columnas)]:
+        if serie.empty:
+            st.metric(nombres[codigo], "sin datos")
+            continue
+        delta = serie.iloc[-1] - serie.iloc[-2] if len(serie) > 1 else None
+        st.metric(
+            nombres[codigo],
+            f"{serie.iloc[-1]:,.2f}",
+            None if delta is None else f"{delta:+,.2f}",
+            help=f"{codigo}. Último dato: {serie.index[-1]:%d/%m/%Y}. "
+            "La variación es respecto al dato anterior.",
+        )
 
-with col_cat:
-    categorias = sorted(df_series["categoria"].dropna().unique().tolist())
-    if not categorias:
-        st.error("No hay categorías disponibles en la metadata.")
-        st.stop()
-    categoria_sel = st.selectbox("📂 Categorías sugeridas", categorias)
+st.caption(
+    f"{FRECUENCIAS[destino]} · {TRANSFORMACIONES[tipo]}"
+    + (f" · {METODOS[metodo].lower()}" if any(f != destino for f in frecuencias) else "")
+    + f" · {desde} a {hasta}"
+)
 
-with col_series:
-    df_cat = df_series[df_series["categoria"] == categoria_sel].copy()
-    opciones_series = df_cat["nombre_serie"].dropna().unique().tolist()
-    seleccion_series = st.multiselect(
-        "📈 Series (múltiples)",
-        opciones_series,
-        default=[opciones_series[0]] if opciones_series else [],
+# --- Pestañas --------------------------------------------------------------------------
+evolucion, comparar, dispersion, tabla, series = st.tabs(
+    ["Evolución", "Comparar", "Dispersión", "Datos", "Sobre las series"]
+)
+titulo_y = "%" if tipo in ("var_periodo", "var_anual") else ""
+
+with evolucion:
+    st.plotly_chart(graficos.lineas(datos, nombres, titulo_y), width="stretch")
+
+with comparar:
+    if len(seleccion) < 2:
+        st.info("Elige al menos dos series para compararlas en dos ejes.")
+    else:
+        c1, c2 = st.columns(2)
+        izq = c1.selectbox("Eje izquierdo", seleccion, format_func=nombres.get, key="izq")
+        der = c2.selectbox(
+            "Eje derecho", [c for c in seleccion if c != izq], format_func=nombres.get, key="der"
+        )
+        st.plotly_chart(graficos.doble_eje(datos, izq, der, nombres), width="stretch")
+
+with dispersion:
+    if len(seleccion) < 2:
+        st.info("Elige al menos dos series para ver cómo se relacionan.")
+    else:
+        c1, c2, c3 = st.columns([2, 2, 1])
+        x = c1.selectbox("Eje X", seleccion, format_func=nombres.get, key="x")
+        y = c2.selectbox(
+            "Eje Y", [c for c in seleccion if c != x], format_func=nombres.get, key="y"
+        )
+        r, n = correlacion(datos[x], datos[y])
+        c3.metric(
+            "Correlación", "—" if pd.isna(r) else f"{r:.2f}", help=f"{n} periodos con ambos datos."
+        )
+        st.plotly_chart(graficos.dispersion(datos, x, y, nombres), width="stretch")
+
+with tabla:
+    vista = datos.rename(columns=lambda c: f"{nombres[c]} ({c})")
+    vista.index = vista.index.strftime("%Y-%m-%d" if destino == "D" else "%Y-%m")
+    st.dataframe(vista, width="stretch", height=420)
+    salida = datos.copy()
+    salida.index.name = "periodo"
+    c1, c2, _ = st.columns([1, 1, 4])
+    c1.download_button(
+        "Descargar CSV",
+        salida.to_csv().encode("utf-8-sig"),
+        file_name="series_bcrp.csv",
+        mime="text/csv",
+    )
+    libro = io.BytesIO()
+    with pd.ExcelWriter(libro, engine="openpyxl") as excel:
+        salida.to_excel(excel, sheet_name="datos")
+        pd.DataFrame({"codigo": seleccion, "nombre": [nombres[c] for c in seleccion]}).to_excel(
+            excel, sheet_name="series", index=False
+        )
+    c2.download_button(
+        "Descargar Excel",
+        libro.getvalue(),
+        file_name="series_bcrp.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
-if not seleccion_series:
-    st.info("Selecciona al menos una serie para continuar.")
-    st.stop()
-
-# --- Metadatos de las series seleccionadas (contraste sobre fondo blanco) ---
-st.markdown("### 📋 Metadatos de las series seleccionadas")
-PALETA = ["#2563eb", "#059669", "#ea580c", "#7c3aed", "#dc2626", "#0d9488", "#d97706"]
-
-meta_cols = st.columns(len(seleccion_series))
-for i, nombre in enumerate(seleccion_series):
-    fila = df_cat[df_cat["nombre_serie"] == nombre]
-    if fila.empty:
-        continue
-    info = fila.iloc[0]
-    color = PALETA[i % len(PALETA)]
-    codigo = str(info.get("codigo", ""))
-    f_ini = str(info.get("fecha_inicio", ""))
-    f_fin = str(info.get("fecha_fin", ""))
-    peri  = str(info.get("periodicidad", ""))
-    titulo = str(info.get("nombre_serie", ""))
-
-    card_html = f"""
-    <div style="
-        background:#ffffff;
-        border:1px solid #e5e7eb;
-        border-top:6px solid {color};
-        border-radius:10px;
-        padding:12px 14px;
-        box-shadow:0 1px 2px rgba(0,0,0,0.04);
-        ">
-        <div style="font-weight:700;color:#111827;margin-bottom:4px;">
-            {titulo[:80]}{'…' if len(titulo) > 80 else ''}
-        </div>
-        <div style="font-family:ui-monospace, SFMono-Regular, Menlo, monospace;
-                    display:inline-block;
-                    padding:2px 6px;
-                    border-radius:6px;
-                    background:rgba(0,0,0,0.04);
-                    color:#111827;
-                    border:1px dashed {color};
-                    margin-bottom:6px;">
-            {codigo}
-        </div>
-        <div style="color:#374151;line-height:1.4;">
-            <strong>Inicio:</strong> {f_ini}<br>
-            <strong>Fin:</strong> {f_fin}<br>
-            <strong>Periodicidad:</strong> {peri}
-        </div>
-    </div>
-    """
-    with meta_cols[i]:
-        st.markdown(card_html, unsafe_allow_html=True)
-
-# --- Parámetros de consulta ---
-st.markdown("### ⚙️ Parámetros de consulta")
-p_cod, p_ini, p_fin, p_btn = st.columns([3, 1, 1, 1])
-
-codigos_defecto = (
-    df_cat[df_cat["nombre_serie"].isin(seleccion_series)]["codigo"]
-    .dropna().astype(str).tolist()
-)
-entrada_codigos = "-".join(codigos_defecto)
-
-with p_cod:
-    codigos_input = st.text_input(
-        "Código(s) de serie",
-        value=entrada_codigos,
-        help="Separa múltiples códigos con guiones (-). Requiere misma periodicidad.",
+with series:
+    fichas = catalogo.loc[
+        [c for c in seleccion if c in catalogo.index],
+        ["codigo", "nombre", "grupo", "categoria", "subcategoria", "periodicidad", "inicio", "fin"],
+    ]
+    st.dataframe(
+        fichas,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "inicio": st.column_config.DateColumn("Desde", format="YYYY-MM"),
+            "fin": st.column_config.DateColumn("Hasta", format="YYYY-MM"),
+        },
+    )
+    corte = catalogo["actualizado"].max()
+    st.caption(
+        f"Catálogo de {len(catalogo):,} series con corte al {corte}. ".replace(",", " ")
+        + f"Los datos se consultan en vivo. Para buscar más series, usa [Datero]({DATERO}); "
+        + f"para descargarlas desde Python, [perudatos]({PERUDATOS})."
     )
 
-fila_ref = df_cat[df_cat["nombre_serie"] == seleccion_series[0]].iloc[0]
-with p_ini:
-    anio_ini = st.text_input("Año inicial", value=str(fila_ref.get("fecha_inicio", "")))
-with p_fin:
-    anio_fin = st.text_input("Año final", value=str(fila_ref.get("fecha_fin", "")))
-with p_btn:
-    st.markdown("<br>", unsafe_allow_html=True)
-    disparar = st.button("🚀 Crear DataFrame")
-
-# --- Ejecución de consulta ---
-if disparar:
-    if not codigos_input or not anio_ini or not anio_fin:
-        st.error("Completa todos los campos antes de consultar.")
-        st.stop()
-
-    try:
-        df = obtener_dataframe_bcrp(codigos_input, anio_ini, anio_fin)
-    except Exception as e:
-        st.error(f"Error al consultar la API del BCRP: {e}")
-        st.stop()
-
-    if df is None or df.empty:
-        st.warning("La consulta no devolvió datos.")
-        st.stop()
-
-    if "Periodo" not in df.columns:
-        st.error("El DataFrame no contiene la columna 'Periodo'.")
-        st.stop()
-
-    st.success("Datos descargados correctamente.")
-
-    c_tabla, c_graf = st.columns([1, 1])
-    with c_tabla:
-        st.markdown("### 📊 Datos")
-        st.dataframe(df, width='stretch', height=420)
-    with c_graf:
-        st.markdown("### 📈 Gráfico")
-        series_cols = [c for c in df.columns if c != "Periodo"]
-        if series_cols:
-            try:
-                st.line_chart(
-                    df.set_index("Periodo")[series_cols],
-                    width='stretch',
-                    height=420,
-                )
-            except Exception:
-                st.info("No fue posible graficar. Verifica que las columnas de series sean numéricas.")
-        else:
-            st.info("No hay columnas de series para graficar.")
-
-# --- Footer ---
-st.markdown("---")
-st.markdown(
-    """
-<div style='text-align:center;color:#666;padding:1rem;'>
-  Desarrollado por <strong>Luis Cieza Silva</strong> ·
-  <a href='https://github.com/luis-cieza-silva/api_bcrp' target='_blank'>Repo GitHub</a> ·
-  Datos: BCRP
-</div>
-""",
-    unsafe_allow_html=True
-)
+st.divider()
+st.caption(f"{graficos.FUENTE} Código en GitHub: luis-cieza-silva/api_bcrp.")

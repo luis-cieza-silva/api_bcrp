@@ -1,9 +1,36 @@
 [project]
-name = "api-bcrp"
+name = "tablero-bcrp"
 version = "0.1.0"
-description = "Add your description here"
+description = "Tablero para ver y cruzar series estadísticas del BCRP, construido sobre perudatos.bcrp."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "streamlit>=1.58.0",
+    "openpyxl>=3.1",
+    "pandas>=2.2",
+    "perudatos",
+    "plotly>=6.0",
+    "streamlit>=1.50",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+perudatos = { path = "../perudatos", editable = true }
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

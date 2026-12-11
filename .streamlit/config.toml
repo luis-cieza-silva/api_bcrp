@@ -1,0 +1,16 @@
+[theme]
+base = "light"
+primaryColor = "#1D4E89"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F6F8FB"
+textColor = "#1F2933"
+font = "sans serif"
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false
+# En Brave, con los Shields activos, la página servida desde "localhost" no logra
+# abrir el websocket de Streamlit y se queda cargando. Con 127.0.0.1 carga normal.
+serverAddress = "127.0.0.1"
