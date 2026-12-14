@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pandas as pd
 
 RUTA = Path(__file__).resolve().parent.parent / "datos" / "catalogo_bcrp.csv"
 LETRA = {"Anual": "A", "Trimestral": "Q", "Mensual": "M", "Diaria": "D"}
+CODIGO = re.compile(r"[A-Z]{2}\d{5}[A-Z][ADMQ]")
 
 
 def cargar(ruta: Path = RUTA) -> pd.DataFrame:
@@ -32,6 +34,27 @@ def buscar(df: pd.DataFrame, texto: str) -> pd.DataFrame:
     for palabra in palabras:
         mascara &= df["texto"].str.contains(palabra, regex=False)
     return df[mascara]
+
+
+def solo_codigos(texto: str) -> list[str]:
+    """Los códigos del BCRP de ``texto`` si no contiene otra cosa; si no, lista vacía.
+
+    Acepta códigos separados por espacios, comas, punto y coma o saltos de línea.
+    """
+    partes = [p for p in re.split(r"[\s,;]+", texto.upper()) if p]
+    if not partes or not all(CODIGO.fullmatch(p) for p in partes):
+        return []
+    return list(dict.fromkeys(partes))
+
+
+def sumar(actual: list[str], nuevos: list[str], maximo: int) -> tuple[list[str], list[str]]:
+    """Agrega ``nuevos`` a ``actual`` sin repetir ni pasar de ``maximo``.
+
+    Devuelve la lista resultante y los códigos que no entraron por el tope.
+    """
+    faltan = [c for c in dict.fromkeys(nuevos) if c not in actual]
+    libres = max(maximo - len(actual), 0)
+    return actual + faltan[:libres], faltan[libres:]
 
 
 def etiqueta(fila: pd.Series) -> str:
