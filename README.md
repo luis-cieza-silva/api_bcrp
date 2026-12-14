@@ -2,6 +2,8 @@
 
 Tablero en Streamlit para mirar, transformar y cruzar las series estadísticas del Banco Central de Reserva del Perú (BCRP). Los datos se consultan en vivo a la API del BCRP con [perudatos](https://github.com/luis-cieza-silva/perudatos).
 
+**Pruébalo en línea:** https://bcrpapi-ds.streamlit.app
+
 ![Evolución de la inflación y la tasa de referencia](images/evolucion.jpg)
 
 > **Cambio importante.** Este repositorio antes tenía la función `obtener_dataframe_bcrp` para descargar datos de la API del BCRP. Esa función ahora vive, mejorada, en el paquete **perudatos** (`perudatos.bcrp`). Aquí queda solo el tablero.
