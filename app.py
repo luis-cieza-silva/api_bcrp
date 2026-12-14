@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import re
 
 import pandas as pd
 import streamlit as st
@@ -24,8 +23,8 @@ from tablero.transformar import (
 )
 
 MAX_SERIES = 8
+MAX_FILAS = 1000  # filas de resultados que se muestran en el diálogo
 POR_DEFECTO = ["PN01273PM", "PD12301MD"]  # inflación a 12 meses y tasa de referencia
-CODIGO = re.compile(r"[A-Z]{2}\d{5}[A-Z]{2}")
 DATERO = "https://datero-hub.com"
 PERUDATOS = "https://github.com/luis-cieza-silva/perudatos"
 
@@ -62,16 +61,17 @@ if "seleccion" not in st.session_state:
     st.session_state.seleccion = POR_DEFECTO.copy()
 
 
-def agregar_codigos() -> None:
-    texto = st.session_state.codigos_manual.upper()
-    nuevos = [c for c in re.split(r"[\s,;\-]+", texto) if c]
-    malos = [c for c in nuevos if not CODIGO.fullmatch(c)]
-    if malos:
-        st.session_state.aviso = f"No parecen códigos del BCRP: {', '.join(malos)}."
-        return
-    actual = st.session_state.seleccion
-    st.session_state.seleccion = (actual + [c for c in nuevos if c not in actual])[:MAX_SERIES]
-    st.session_state.codigos_manual = ""
+def agregar(codigos: list[str]) -> None:
+    lista, fuera = cat.sumar(st.session_state.seleccion, codigos, MAX_SERIES)
+    st.session_state.seleccion = lista
+    if fuera:
+        st.session_state.aviso = (
+            f"El tablero admite hasta {MAX_SERIES} series. No se agregaron: {', '.join(fuera)}."
+        )
+
+
+def quitar(codigo: str) -> None:
+    st.session_state.seleccion = [c for c in st.session_state.seleccion if c != codigo]
 
 
 def etiqueta(codigo: str) -> str:
@@ -80,42 +80,123 @@ def etiqueta(codigo: str) -> str:
     return f"{codigo} (fuera del catálogo)"
 
 
+@st.dialog("Agregar series", width="large")
+def dialogo_agregar() -> None:
+    elegidas = st.session_state.seleccion
+    libres = MAX_SERIES - len(elegidas)
+    st.caption(f"Puedes agregar {libres} más (máximo {MAX_SERIES}).")
+    texto = st.text_input(
+        "Buscar",
+        key="busqueda",
+        placeholder="inflación, cobre, tipo de cambio… o pega códigos: PN01273PM PD12301MD",
+    )
+
+    if codigos := cat.solo_codigos(texto):
+        nuevos = [c for c in codigos if c not in elegidas]
+        for codigo in codigos:
+            st.markdown(f"- {etiqueta(codigo)}" + (" · ya está" if codigo not in nuevos else ""))
+        if st.button(
+            f"Agregar ({len(nuevos)})", type="primary", disabled=not nuevos or libres == 0
+        ):
+            agregar(nuevos)
+            st.rerun()
+        return
+
+    filtrado = cat.buscar(catalogo, texto)
+    with st.expander("Más filtros"):
+        c1, c2, c3 = st.columns(3)
+        categoria = c1.selectbox("Categoría", ["Todas", *sorted(filtrado["categoria"].unique())])
+        if categoria != "Todas":
+            filtrado = filtrado[filtrado["categoria"] == categoria]
+        presentes = set(filtrado["periodicidad"])
+        periodicidad = c2.selectbox(
+            "Periodicidad", ["Todas", *[p for p in FRECUENCIAS.values() if p in presentes]]
+        )
+        if periodicidad != "Todas":
+            filtrado = filtrado[filtrado["periodicidad"] == periodicidad]
+        subcategoria = c3.selectbox(
+            "Subcategoría", ["Todas", *sorted(filtrado["subcategoria"].unique())]
+        )
+        if subcategoria != "Todas":
+            filtrado = filtrado[filtrado["subcategoria"] == subcategoria]
+
+    filtrado = filtrado[~filtrado["codigo"].isin(elegidas)]
+    if filtrado.empty:
+        st.info(
+            "No hay series con esa búsqueda. "
+            f"Prueba otras palabras o búscala en [Datero]({DATERO})."
+        )
+        return
+    vista = filtrado.head(MAX_FILAS)[
+        ["nombre", "grupo", "periodicidad", "inicio", "fin", "codigo"]
+    ].reset_index(drop=True)
+    # La clave cambia con la búsqueda para que no quede marcada una fila que ya es otra serie.
+    clave = hash((texto, categoria, periodicidad, subcategoria, tuple(elegidas)))
+    evento = st.dataframe(
+        vista,
+        key=f"resultados-{clave}",
+        on_select="rerun",
+        selection_mode="multi-row",
+        hide_index=True,
+        width="stretch",
+        height=380,
+        column_config={
+            "nombre": st.column_config.TextColumn("Serie", width="large"),
+            "grupo": st.column_config.TextColumn("Grupo", width="medium"),
+            "periodicidad": "Periodicidad",
+            "inicio": st.column_config.DateColumn("Desde", format="YYYY-MM"),
+            "fin": st.column_config.DateColumn("Hasta", format="YYYY-MM"),
+            "codigo": "Código",
+        },
+    )
+    marcadas = vista.loc[evento.selection.rows, "codigo"].tolist()
+    total = f"{len(filtrado):,}".replace(",", " ")
+    c1, c2 = st.columns([3, 1], vertical_alignment="center")
+    c1.caption(
+        f"{total} series encontradas"
+        + (f", se muestran las primeras {MAX_FILAS}." if len(filtrado) > MAX_FILAS else ".")
+        + " Marca las casillas de la izquierda."
+    )
+    if len(marcadas) > libres:
+        c1.warning(f"Marcaste {len(marcadas)}, pero solo caben {libres} más.")
+    if c2.button(
+        f"Agregar ({len(marcadas)})",
+        type="primary",
+        width="stretch",
+        disabled=not marcadas or len(marcadas) > libres,
+    ):
+        agregar(marcadas)
+        st.rerun()
+
+
 # --- Barra lateral: series -------------------------------------------------------------
 with st.sidebar:
-    st.header("Series")
-    busqueda = st.text_input("Buscar", placeholder="inflación, cobre, tipo de cambio…")
-    filtrado = cat.buscar(catalogo, busqueda)
-    c1, c2 = st.columns(2)
-    categorias = ["Todas", *sorted(filtrado["categoria"].unique())]
-    categoria = c1.selectbox("Categoría", categorias)
-    if categoria != "Todas":
-        filtrado = filtrado[filtrado["categoria"] == categoria]
-    periodicidades = [
-        "Todas",
-        *[p for p in FRECUENCIAS.values() if p in set(filtrado["periodicidad"])],
-    ]
-    periodicidad = c2.selectbox("Periodicidad", periodicidades)
-    if periodicidad != "Todas":
-        filtrado = filtrado[filtrado["periodicidad"] == periodicidad]
-    subcategorias = ["Todas", *sorted(filtrado["subcategoria"].unique())]
-    subcategoria = st.selectbox("Subcategoría", subcategorias)
-    if subcategoria != "Todas":
-        filtrado = filtrado[filtrado["subcategoria"] == subcategoria]
-
-    opciones = list(dict.fromkeys([*st.session_state.seleccion, *filtrado["codigo"][:400]]))
-    st.multiselect(
-        f"Elige hasta {MAX_SERIES} series ({len(filtrado):,} encontradas)".replace(",", " "),
-        opciones,
-        key="seleccion",
-        format_func=etiqueta,
-        max_selections=MAX_SERIES,
-    )
-    with st.expander("Agregar por código"):
-        st.text_input("Códigos", key="codigos_manual", placeholder="PN38714BM PN01652XM")
-        st.button("Agregar", on_click=agregar_codigos)
-        if aviso := st.session_state.pop("aviso", None):
-            st.warning(aviso)
-        st.caption(f"¿No encuentras una serie? Búscala en [Datero]({DATERO}).")
+    elegidas = st.session_state.seleccion
+    st.header(f"Tus series ({len(elegidas)}/{MAX_SERIES})")
+    for codigo in elegidas:
+        c1, c2 = st.columns([7, 1], vertical_alignment="center")
+        if codigo in catalogo.index:
+            fila = catalogo.loc[codigo]
+            c1.markdown(
+                f"{fila['nombre']}  \n:gray[{fila['grupo']} · {fila['periodicidad'].lower()}]"
+            )
+        else:
+            c1.markdown(f"{codigo}  \n:gray[fuera del catálogo]")
+        c2.button(
+            "✕", key=f"quitar-{codigo}", on_click=quitar, args=(codigo,), help=f"Quitar {codigo}"
+        )
+    if aviso := st.session_state.pop("aviso", None):
+        st.warning(aviso)
+    lleno = len(elegidas) >= MAX_SERIES
+    if st.button(
+        "Agregar series",
+        icon=":material/add:",
+        type="primary",
+        width="stretch",
+        disabled=lleno,
+        help=f"Quita alguna para agregar otra: el máximo es {MAX_SERIES}." if lleno else None,
+    ):
+        dialogo_agregar()
 
 seleccion: list[str] = st.session_state.seleccion
 
@@ -132,7 +213,7 @@ st.markdown(
 )
 
 if not seleccion:
-    st.info("Elige una o más series en la barra lateral para empezar.")
+    st.info("Usa **Agregar series** en la barra lateral para empezar.")
     st.stop()
 
 # --- Barra lateral: periodo y transformaciones -----------------------------------------
@@ -173,7 +254,7 @@ try:
     with st.spinner("Consultando al BCRP…"):
         tablas, nombres_api = bajar(tuple(seleccion), inicio, f"{hasta}-12-31")
 except PerudatosError as error:
-    st.error(f"{error}\n\nQuita la serie de la lista de la izquierda para seguir.")
+    st.error(f"{error}\n\nQuítala con ✕ en la barra lateral para seguir.")
     st.stop()
 
 partes = [a_frecuencia(df, f, destino, metodo) for f, df in tablas.items()]

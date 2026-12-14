@@ -31,3 +31,18 @@ def test_etiquetas():
     )
     assert cat.etiqueta(fila).endswith("(mensual, X)")
     assert len(cat.nombre_corto(fila)) == 60
+
+
+def test_solo_codigos():
+    assert cat.solo_codigos("pn01273pm, PD12301MD;\nPN01273PM") == ["PN01273PM", "PD12301MD"]
+    assert cat.solo_codigos("PN01273PM cobre") == []
+    assert cat.solo_codigos("cobre") == []
+    assert cat.solo_codigos("  ") == []
+
+
+def test_sumar_sin_repetir_ni_pasar_el_tope():
+    lista, fuera = cat.sumar(["A", "B"], ["B", "C", "D", "C"], 3)
+    assert lista == ["A", "B", "C"]
+    assert fuera == ["D"]
+    assert cat.sumar(["A"], [], 3) == (["A"], [])
+    assert cat.sumar(["A", "B"], ["C"], 2) == (["A", "B"], ["C"])
