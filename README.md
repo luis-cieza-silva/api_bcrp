@@ -1,6 +1,6 @@
 # Tablero de series del BCRP
 
-Tablero en Streamlit para mirar, transformar y cruzar las series estadísticas del Banco Central de Reserva del Perú (BCRP). Los datos se consultan en vivo a la API del BCRP con [perudatos](https://github.com/luis-cieza-silva/perudatos).
+Tablero en Streamlit para mirar y cruzar las series estadísticas del Banco Central de Reserva del Perú (BCRP). Los datos se consultan en vivo a la API del BCRP con [perudatos](https://github.com/luis-cieza-silva/perudatos).
 
 **Pruébalo en línea:** https://bcrpapi-ds.streamlit.app
 
@@ -13,11 +13,10 @@ Tablero en Streamlit para mirar, transformar y cruzar las series estadísticas d
 
 ## Qué puedes hacer
 
-- **Elegir series** de un catálogo de 17 157 series (anuales, trimestrales, mensuales y diarias), con búsqueda por texto y filtros por categoría, periodicidad y subcategoría. También puedes escribir códigos a mano.
-- **Cruzar periodicidades.** Si eliges una serie diaria y una mensual, el tablero las lleva a la misma frecuencia con el promedio, el último valor o la suma de cada periodo.
-- **Transformar:** nivel, variación % respecto al periodo anterior, variación % interanual, índice (primer periodo = 100) o promedio móvil.
+- **Elegir series** de un catálogo de 17 157 series (anuales, trimestrales, mensuales y diarias): busca por texto, filtra por categoría, periodicidad y subcategoría, y marca las que quieras en una tabla. También puedes pegar códigos.
+- **Cruzar periodicidades.** Eliges la frecuencia del gráfico. Las series que se publican más seguido se convierten con el promedio de cada periodo; las que no se publican con esa frecuencia quedan en gris, con una nota que explica cómo verlas.
 - **Ver** la evolución con selector de rango, dos series en ejes distintos y la dispersión entre dos series con su correlación y recta de tendencia.
-- **Descargar** en CSV o Excel lo que estás viendo, ya transformado.
+- **Descargar** en CSV o Excel lo que estás viendo.
 
 ![Dispersión entre dos series con correlación](images/dispersion.jpg)
 
@@ -40,7 +39,7 @@ app.py                  # la página: barra lateral, indicadores y pestañas
 tablero/
 ├── catalogo.py         # carga y búsqueda del catálogo de series
 ├── datos.py            # descarga con perudatos.bcrp, una consulta por periodicidad
-├── transformar.py      # cambio de frecuencia y transformaciones (funciones puras)
+├── transformar.py      # cambio de frecuencia y correlación (funciones puras)
 └── graficos.py         # gráficos de Plotly
 datos/catalogo_bcrp.csv # catálogo de series (código, nombre, grupo, categoría, fechas)
 scripts/actualizar_catalogo.py
@@ -48,7 +47,7 @@ scripts/actualizar_catalogo.py
 
 1. El catálogo (`datos/catalogo_bcrp.csv`) solo sirve para elegir series. Sale del catálogo que mantiene Datero y se regenera con `scripts/actualizar_catalogo.py`.
 2. Al elegir series, `perudatos.bcrp.read()` las descarga de la API del BCRP. Las series de distinta periodicidad se piden por separado, porque el BCRP no las devuelve juntas.
-3. `tablero/transformar.py` las lleva a una frecuencia común, aplica la transformación y el resultado se grafica.
+3. `tablero/transformar.py` las lleva a la frecuencia elegida y el resultado se grafica.
 
 Las descargas se guardan en memoria por 6 horas para no repetir consultas.
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import io
-import re
+from html import escape
 
 import pandas as pd
 import streamlit as st
@@ -14,18 +14,18 @@ from tablero import graficos
 from tablero.datos import descargar
 from tablero.transformar import (
     FRECUENCIAS,
-    METODOS,
-    TRANSFORMACIONES,
     a_frecuencia,
     correlacion,
     frecuencia_de,
-    frecuencias_posibles,
-    transformar,
+    frecuencia_inicial,
+    motivo_oculta,
+    nota_promedio,
+    se_puede_ver,
 )
 
 MAX_SERIES = 8
+MAX_FILAS = 1000  # filas de resultados que se muestran en el diálogo
 POR_DEFECTO = ["PN01273PM", "PD12301MD"]  # inflación a 12 meses y tasa de referencia
-CODIGO = re.compile(r"[A-Z]{2}\d{5}[A-Z]{2}")
 DATERO = "https://datero-hub.com"
 PERUDATOS = "https://github.com/luis-cieza-silva/perudatos"
 
@@ -39,6 +39,29 @@ st.markdown(
   [data-testid="stMetricLabel"] p {font-size: 0.85rem; color: #4A5565;}
   .encabezado h1 {margin-bottom: 0; font-size: 2rem;}
   .encabezado p {color: #5C6B73; margin-top: 0.2rem;}
+  [class*="st-key-serie-"] {background: #FFFFFF; border: 1px solid #E3E7ED;
+      border-left: 4px solid var(--color, #C9CED6); border-radius: 8px;
+      padding: 0.55rem 0.35rem 0.6rem 0.75rem; gap: 0.3rem;
+      flex-wrap: nowrap !important; align-items: flex-start;}
+  [class*="st-key-serie-"] > div:first-child {flex: 1 1 auto; min-width: 0;}
+  [class*="st-key-serie-"] > div:last-child {flex: none; width: auto;}
+  [class*="st-key-serie-"].oculta, [class*="st-key-serie-"]:has(.oculta) {
+      background: transparent; border-style: dashed; border-left-style: solid;}
+  [class*="st-key-serie-"] [data-testid="stMarkdownContainer"],
+  [class*="st-key-serie-"] [data-testid="stMarkdown"] {margin-bottom: 0 !important;}
+  .serie {line-height: 1.3; min-width: 0; padding-bottom: 0.15rem;}
+  .serie .nombre {font-weight: 600; font-size: 0.9rem; color: #1F2A37;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      overflow: hidden;}
+  .serie .detalle {font-size: 0.78rem; color: #6B7785; margin-top: 0.15rem;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      overflow: hidden;}
+  .serie .chip {display: inline-block; font-size: 0.68rem; font-weight: 600;
+      letter-spacing: 0.02em; text-transform: uppercase; color: #4A5565;
+      background: #EEF1F5; border-radius: 999px; padding: 0.05rem 0.45rem;
+      margin-top: 0.35rem;}
+  .serie.oculta .nombre {color: #8A94A0; font-weight: 500;}
+  .serie.oculta .detalle {color: #8A94A0; -webkit-line-clamp: unset;}
 </style>
 """,
     unsafe_allow_html=True,
@@ -62,16 +85,17 @@ if "seleccion" not in st.session_state:
     st.session_state.seleccion = POR_DEFECTO.copy()
 
 
-def agregar_codigos() -> None:
-    texto = st.session_state.codigos_manual.upper()
-    nuevos = [c for c in re.split(r"[\s,;\-]+", texto) if c]
-    malos = [c for c in nuevos if not CODIGO.fullmatch(c)]
-    if malos:
-        st.session_state.aviso = f"No parecen códigos del BCRP: {', '.join(malos)}."
-        return
-    actual = st.session_state.seleccion
-    st.session_state.seleccion = (actual + [c for c in nuevos if c not in actual])[:MAX_SERIES]
-    st.session_state.codigos_manual = ""
+def agregar(codigos: list[str]) -> None:
+    lista, fuera = cat.sumar(st.session_state.seleccion, codigos, MAX_SERIES)
+    st.session_state.seleccion = lista
+    if fuera:
+        st.session_state.aviso = (
+            f"El tablero admite hasta {MAX_SERIES} series. No se agregaron: {', '.join(fuera)}."
+        )
+
+
+def quitar(codigo: str) -> None:
+    st.session_state.seleccion = [c for c in st.session_state.seleccion if c != codigo]
 
 
 def etiqueta(codigo: str) -> str:
@@ -80,51 +104,184 @@ def etiqueta(codigo: str) -> str:
     return f"{codigo} (fuera del catálogo)"
 
 
-# --- Barra lateral: series -------------------------------------------------------------
-with st.sidebar:
-    st.header("Series")
-    busqueda = st.text_input("Buscar", placeholder="inflación, cobre, tipo de cambio…")
-    filtrado = cat.buscar(catalogo, busqueda)
-    c1, c2 = st.columns(2)
-    categorias = ["Todas", *sorted(filtrado["categoria"].unique())]
-    categoria = c1.selectbox("Categoría", categorias)
-    if categoria != "Todas":
-        filtrado = filtrado[filtrado["categoria"] == categoria]
-    periodicidades = [
-        "Todas",
-        *[p for p in FRECUENCIAS.values() if p in set(filtrado["periodicidad"])],
-    ]
-    periodicidad = c2.selectbox("Periodicidad", periodicidades)
-    if periodicidad != "Todas":
-        filtrado = filtrado[filtrado["periodicidad"] == periodicidad]
-    subcategorias = ["Todas", *sorted(filtrado["subcategoria"].unique())]
-    subcategoria = st.selectbox("Subcategoría", subcategorias)
-    if subcategoria != "Todas":
-        filtrado = filtrado[filtrado["subcategoria"] == subcategoria]
-
-    opciones = list(dict.fromkeys([*st.session_state.seleccion, *filtrado["codigo"][:400]]))
-    st.multiselect(
-        f"Elige hasta {MAX_SERIES} series ({len(filtrado):,} encontradas)".replace(",", " "),
-        opciones,
-        key="seleccion",
-        format_func=etiqueta,
-        max_selections=MAX_SERIES,
+@st.dialog("Agregar series", width="large")
+def dialogo_agregar() -> None:
+    elegidas = st.session_state.seleccion
+    libres = MAX_SERIES - len(elegidas)
+    st.caption(f"Puedes agregar {libres} más (máximo {MAX_SERIES}).")
+    texto = st.text_input(
+        "Buscar",
+        key="busqueda",
+        placeholder="inflación, cobre, tipo de cambio… o pega códigos: PN01273PM PD12301MD",
     )
-    with st.expander("Agregar por código"):
-        st.text_input("Códigos", key="codigos_manual", placeholder="PN38714BM PN01652XM")
-        st.button("Agregar", on_click=agregar_codigos)
-        if aviso := st.session_state.pop("aviso", None):
-            st.warning(aviso)
-        st.caption(f"¿No encuentras una serie? Búscala en [Datero]({DATERO}).")
+
+    if codigos := cat.solo_codigos(texto):
+        nuevos = [c for c in codigos if c not in elegidas]
+        for codigo in codigos:
+            st.markdown(f"- {etiqueta(codigo)}" + (" · ya está" if codigo not in nuevos else ""))
+        if st.button(
+            f"Agregar ({len(nuevos)})", type="primary", disabled=not nuevos or libres == 0
+        ):
+            agregar(nuevos)
+            st.rerun()
+        return
+
+    filtrado = cat.buscar(catalogo, texto)
+    with st.expander("Más filtros"):
+        c1, c2, c3 = st.columns(3)
+        categoria = c1.selectbox("Categoría", ["Todas", *sorted(filtrado["categoria"].unique())])
+        if categoria != "Todas":
+            filtrado = filtrado[filtrado["categoria"] == categoria]
+        presentes = set(filtrado["periodicidad"])
+        periodicidad = c2.selectbox(
+            "Periodicidad", ["Todas", *[p for p in FRECUENCIAS.values() if p in presentes]]
+        )
+        if periodicidad != "Todas":
+            filtrado = filtrado[filtrado["periodicidad"] == periodicidad]
+        subcategoria = c3.selectbox(
+            "Subcategoría", ["Todas", *sorted(filtrado["subcategoria"].unique())]
+        )
+        if subcategoria != "Todas":
+            filtrado = filtrado[filtrado["subcategoria"] == subcategoria]
+
+    filtrado = filtrado[~filtrado["codigo"].isin(elegidas)]
+    if filtrado.empty:
+        st.info(
+            "No hay series con esa búsqueda. "
+            f"Prueba otras palabras o búscala en [Datero]({DATERO})."
+        )
+        return
+    vista = filtrado.head(MAX_FILAS)[
+        ["nombre", "grupo", "periodicidad", "inicio", "fin", "codigo"]
+    ].reset_index(drop=True)
+    # La clave cambia con la búsqueda para que no quede marcada una fila que ya es otra serie.
+    clave = hash((texto, categoria, periodicidad, subcategoria, tuple(elegidas)))
+    evento = st.dataframe(
+        vista,
+        key=f"resultados-{clave}",
+        on_select="rerun",
+        selection_mode="multi-row",
+        hide_index=True,
+        width="stretch",
+        height=380,
+        column_config={
+            "nombre": st.column_config.TextColumn("Serie", width="large"),
+            "grupo": st.column_config.TextColumn("Grupo", width="medium"),
+            "periodicidad": "Periodicidad",
+            "inicio": st.column_config.DateColumn("Desde", format="YYYY-MM"),
+            "fin": st.column_config.DateColumn("Hasta", format="YYYY-MM"),
+            "codigo": "Código",
+        },
+    )
+    marcadas = vista.loc[evento.selection.rows, "codigo"].tolist()
+    total = f"{len(filtrado):,}".replace(",", " ")
+    c1, c2 = st.columns([3, 1], vertical_alignment="center")
+    c1.caption(
+        f"{total} series encontradas"
+        + (f", se muestran las primeras {MAX_FILAS}." if len(filtrado) > MAX_FILAS else ".")
+        + " Marca las casillas de la izquierda."
+    )
+    if len(marcadas) > libres:
+        c1.warning(f"Marcaste {len(marcadas)}, pero solo caben {libres} más.")
+    if c2.button(
+        f"Agregar ({len(marcadas)})",
+        type="primary",
+        width="stretch",
+        disabled=not marcadas or len(marcadas) > libres,
+    ):
+        agregar(marcadas)
+        st.rerun()
+
+
+def fila_serie(codigo: str, nota: str | None) -> str:
+    """HTML de una serie en la barra lateral: nombre, grupo y periodicidad.
+
+    Con ``nota`` la serie no se dibuja con la frecuencia elegida: va en gris con la nota.
+    """
+    if codigo in catalogo.index:
+        fila = catalogo.loc[codigo]
+        titulo, grupo, periodicidad = fila["nombre"], fila["grupo"], fila["periodicidad"]
+        completo = f"{titulo} — {grupo} ({codigo})"
+    else:
+        titulo, grupo, completo = codigo, "Fuera del catálogo", codigo
+        periodicidad = FRECUENCIAS[frecuencias[codigo]]
+    clase = "serie oculta" if nota else "serie"
+    return (
+        f'<div class="{clase}" title="{escape(completo)}">'
+        f'<div class="nombre">{escape(titulo)}</div>'
+        f'<div class="detalle">{escape(nota or grupo)}</div>'
+        f'<div><span class="chip">{escape(periodicidad)}</span></div></div>'
+    )
+
 
 seleccion: list[str] = st.session_state.seleccion
+frecuencias = {c: frecuencia_de(c) for c in seleccion}
+if st.session_state.get("frecuencia") is None:
+    st.session_state.frecuencia = frecuencia_inicial(list(frecuencias.values()))
+destino: str = st.session_state.frecuencia
+visibles = [c for c in seleccion if se_puede_ver(frecuencias[c], destino)]
+
+# --- Barra lateral ---------------------------------------------------------------------
+with st.sidebar:
+    st.header(f"Tus series ({len(seleccion)}/{MAX_SERIES})")
+    colores = {c: graficos.PALETA[i % len(graficos.PALETA)] for i, c in enumerate(visibles)}
+    st.markdown(
+        "<style>"
+        + "".join(f".st-key-serie-{c} {{--color: {color};}}" for c, color in colores.items())
+        + "</style>",
+        unsafe_allow_html=True,
+    )
+    for codigo in seleccion:
+        nota = None if codigo in colores else motivo_oculta(frecuencias[codigo], destino)
+        with st.container(key=f"serie-{codigo}", horizontal=True):
+            st.markdown(fila_serie(codigo, nota), unsafe_allow_html=True, width="stretch")
+            st.button(
+                ":material/close:",
+                key=f"quitar-{codigo}",
+                type="tertiary",
+                on_click=quitar,
+                args=(codigo,),
+                help="Quitar esta serie",
+            )
+    if aviso := st.session_state.pop("aviso", None):
+        st.warning(aviso)
+    lleno = len(seleccion) >= MAX_SERIES
+    if st.button(
+        "Agregar series",
+        icon=":material/add:",
+        type="primary",
+        width="stretch",
+        disabled=lleno,
+        help=f"Quita alguna para agregar otra: el máximo es {MAX_SERIES}." if lleno else None,
+    ):
+        dialogo_agregar()
+
+    st.header("Ajustes")
+    st.segmented_control(
+        "Frecuencia",
+        list(FRECUENCIAS),
+        key="frecuencia",
+        format_func=FRECUENCIAS.get,
+        help="Las series que no se publican con esta frecuencia quedan en gris y no se dibujan.",
+    )
+    en_catalogo = catalogo.loc[[c for c in visibles if c in catalogo.index]]
+    hoy = pd.Timestamp.today()
+    anio_min = int(en_catalogo["inicio"].min().year) if not en_catalogo.empty else 1990
+    anio_max = int(en_catalogo["fin"].max().year) if not en_catalogo.empty else hoy.year
+    anio_max = max(anio_max, anio_min)
+    desde, hasta = st.slider(
+        "Años",
+        min_value=anio_min,
+        max_value=anio_max,
+        value=(max(anio_min, anio_max - 15), anio_max),
+    )
 
 # --- Encabezado ------------------------------------------------------------------------
 st.markdown(
     f"""
 <div class="encabezado">
   <h1>📈 Tablero de series del BCRP</h1>
-  <p>Mira, transforma y cruza series del Banco Central de Reserva del Perú.
+  <p>Mira y cruza series del Banco Central de Reserva del Perú.
   Datos en vivo de su API con <a href="{PERUDATOS}">perudatos</a>.</p>
 </div>
 """,
@@ -132,54 +289,26 @@ st.markdown(
 )
 
 if not seleccion:
-    st.info("Elige una o más series en la barra lateral para empezar.")
+    st.info("Usa **Agregar series** en la barra lateral para empezar.")
     st.stop()
 
-# --- Barra lateral: periodo y transformaciones -----------------------------------------
-en_catalogo = catalogo.loc[[c for c in seleccion if c in catalogo.index]]
-hoy = pd.Timestamp.today()
-anio_min = int(en_catalogo["inicio"].min().year) if not en_catalogo.empty else 1990
-anio_max = int(en_catalogo["fin"].max().year) if not en_catalogo.empty else hoy.year
-anio_max = max(anio_max, anio_min)
-frecuencias = [frecuencia_de(c) for c in seleccion]
-posibles = frecuencias_posibles(frecuencias)
-
-with st.sidebar:
-    st.header("Ajustes")
-    desde, hasta = st.slider(
-        "Años",
-        min_value=anio_min,
-        max_value=anio_max,
-        value=(max(anio_min, anio_max - 15), anio_max),
+if not visibles:
+    st.info(
+        f"Ninguna de tus series se publica con frecuencia {FRECUENCIAS[destino].lower()}. "
+        "Elige otra frecuencia en la barra lateral."
     )
-    destino = st.selectbox(
-        "Frecuencia común",
-        posibles,
-        format_func=lambda f: FRECUENCIAS[f],
-        help="Para cruzar series de distinta periodicidad, se llevan a la menos frecuente.",
-    )
-    metodo = "promedio"
-    if any(f != destino for f in frecuencias):
-        metodo = st.selectbox("Cómo agrupar", list(METODOS), format_func=METODOS.get)
-    tipo = st.selectbox("Transformación", list(TRANSFORMACIONES), format_func=TRANSFORMACIONES.get)
-    ventana = 3
-    if tipo == "promedio_movil":
-        ventana = st.number_input("Periodos del promedio", min_value=2, max_value=60, value=3)
+    st.stop()
 
 # --- Datos -----------------------------------------------------------------------------
-# Se pide un año antes para que la variación interanual tenga con qué comparar.
-inicio = f"{desde - 1 if tipo in ('var_anual', 'var_periodo') else desde}-01-01"
 try:
     with st.spinner("Consultando al BCRP…"):
-        tablas, nombres_api = bajar(tuple(seleccion), inicio, f"{hasta}-12-31")
+        tablas, nombres_api = bajar(tuple(visibles), f"{desde}-01-01", f"{hasta}-12-31")
 except PerudatosError as error:
-    st.error(f"{error}\n\nQuita la serie de la lista de la izquierda para seguir.")
+    st.error(f"{error}\n\nQuítala de la barra lateral para seguir.")
     st.stop()
 
-partes = [a_frecuencia(df, f, destino, metodo) for f, df in tablas.items()]
-nivel = pd.concat(partes, axis=1).sort_index()[seleccion]
-datos = transformar(nivel, tipo, destino, ventana)
-datos = datos[datos.index >= pd.Timestamp(f"{desde}-01-01")].dropna(how="all")
+partes = [a_frecuencia(df, f, destino) for f, df in tablas.items()]
+datos = pd.concat(partes, axis=1).sort_index()[visibles].dropna(how="all")
 
 
 def nombre(codigo: str) -> str:
@@ -188,15 +317,15 @@ def nombre(codigo: str) -> str:
     return nombres_api.get(codigo, codigo)
 
 
-nombres = {c: nombre(c) for c in seleccion}
+nombres = {c: nombre(c) for c in visibles}
 
 if datos.empty:
     st.warning("Las series elegidas no tienen datos en ese periodo.")
     st.stop()
 
 # --- Indicadores -----------------------------------------------------------------------
-columnas = st.columns(min(len(seleccion), 4))
-for i, codigo in enumerate(seleccion):
+columnas = st.columns(min(len(visibles), 4))
+for i, codigo in enumerate(visibles):
     serie = datos[codigo].dropna()
     with columnas[i % len(columnas)]:
         if serie.empty:
@@ -211,41 +340,35 @@ for i, codigo in enumerate(seleccion):
             "La variación es respecto al dato anterior.",
         )
 
-st.caption(
-    f"{FRECUENCIAS[destino]} · {TRANSFORMACIONES[tipo]}"
-    + (f" · {METODOS[metodo].lower()}" if any(f != destino for f in frecuencias) else "")
-    + f" · {desde} a {hasta}"
-)
+nota = nota_promedio([frecuencias[c] for c in visibles], destino)
+st.caption(f"{FRECUENCIAS[destino]} · {desde} a {hasta}. {nota}")
 
 # --- Pestañas --------------------------------------------------------------------------
 evolucion, comparar, dispersion, tabla, series = st.tabs(
     ["Evolución", "Comparar", "Dispersión", "Datos", "Sobre las series"]
 )
-titulo_y = "%" if tipo in ("var_periodo", "var_anual") else ""
 
 with evolucion:
-    st.plotly_chart(graficos.lineas(datos, nombres, titulo_y), width="stretch")
+    st.plotly_chart(graficos.lineas(datos, nombres), width="stretch")
 
 with comparar:
-    if len(seleccion) < 2:
+    if len(visibles) < 2:
         st.info("Elige al menos dos series para compararlas en dos ejes.")
     else:
         c1, c2 = st.columns(2)
-        izq = c1.selectbox("Eje izquierdo", seleccion, format_func=nombres.get, key="izq")
+        izq = c1.selectbox("Eje izquierdo", visibles, format_func=nombres.get, key="izq")
         der = c2.selectbox(
-            "Eje derecho", [c for c in seleccion if c != izq], format_func=nombres.get, key="der"
+            "Eje derecho", [c for c in visibles if c != izq], format_func=nombres.get, key="der"
         )
         st.plotly_chart(graficos.doble_eje(datos, izq, der, nombres), width="stretch")
 
 with dispersion:
-    if len(seleccion) < 2:
+    if len(visibles) < 2:
         st.info("Elige al menos dos series para ver cómo se relacionan.")
     else:
         c1, c2, c3 = st.columns([2, 2, 1])
-        x = c1.selectbox("Eje X", seleccion, format_func=nombres.get, key="x")
-        y = c2.selectbox(
-            "Eje Y", [c for c in seleccion if c != x], format_func=nombres.get, key="y"
-        )
+        x = c1.selectbox("Eje X", visibles, format_func=nombres.get, key="x")
+        y = c2.selectbox("Eje Y", [c for c in visibles if c != x], format_func=nombres.get, key="y")
         r, n = correlacion(datos[x], datos[y])
         c3.metric(
             "Correlación", "—" if pd.isna(r) else f"{r:.2f}", help=f"{n} periodos con ambos datos."
@@ -268,7 +391,7 @@ with tabla:
     libro = io.BytesIO()
     with pd.ExcelWriter(libro, engine="openpyxl") as excel:
         salida.to_excel(excel, sheet_name="datos")
-        pd.DataFrame({"codigo": seleccion, "nombre": [nombres[c] for c in seleccion]}).to_excel(
+        pd.DataFrame({"codigo": visibles, "nombre": [nombres[c] for c in visibles]}).to_excel(
             excel, sheet_name="series", index=False
         )
     c2.download_button(

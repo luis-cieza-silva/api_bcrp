@@ -1,4 +1,4 @@
-"""Funciones puras sobre tablas de series: cambio de frecuencia y transformaciones.
+"""Funciones puras sobre tablas de series: frecuencias y correlación.
 
 Las tablas tienen un índice de fechas (primer día de cada periodo) y una columna por
 serie, como las devuelve ``perudatos.bcrp.read`` con ``periodo`` como índice.
@@ -6,27 +6,18 @@ serie, como las devuelve ``perudatos.bcrp.read`` con ``periodo`` como índice.
 
 from __future__ import annotations
 
+from collections import Counter
+
 import pandas as pd
 
 # De mayor a menor frecuencia.
 FRECUENCIAS = {"D": "Diaria", "M": "Mensual", "Q": "Trimestral", "A": "Anual"}
 _ORDEN = list(FRECUENCIAS)
 _REGLA = {"M": "MS", "Q": "QS", "A": "YS"}
-PERIODOS_POR_ANIO = {"M": 12, "Q": 4, "A": 1}
-
-METODOS = {
-    "promedio": "Promedio del periodo",
-    "ultimo": "Último valor del periodo",
-    "suma": "Suma del periodo",
-}
-
-TRANSFORMACIONES = {
-    "nivel": "Nivel",
-    "var_periodo": "Variación % respecto al periodo anterior",
-    "var_anual": "Variación % interanual",
-    "indice": "Índice (primer periodo = 100)",
-    "promedio_movil": "Promedio móvil",
-}
+_POR = {"D": "por día", "M": "por mes", "Q": "por trimestre", "A": "por año"}
+_CADA = {"D": "cada día", "M": "cada mes", "Q": "cada trimestre", "A": "una vez al año"}
+_PLURAL = {"D": "diarias", "M": "mensuales", "Q": "trimestrales"}
+_ADJETIVO = {"M": "mensual", "Q": "trimestral", "A": "anual"}
 
 
 def frecuencia_de(codigo: str) -> str:
@@ -37,88 +28,68 @@ def frecuencia_de(codigo: str) -> str:
     return letra
 
 
-def frecuencias_posibles(frecuencias: list[str]) -> list[str]:
-    """Frecuencias a las que se pueden llevar todas las series juntas.
+def se_puede_ver(origen: str, destino: str) -> bool:
+    """Si una serie de frecuencia ``origen`` se puede mostrar en ``destino``.
 
-    Solo se puede bajar de frecuencia (de diaria a mensual, no al revés), así que
-    las opciones empiezan en la menos frecuente de las elegidas.
+    Solo se puede bajar de frecuencia (de diaria a mensual), no subir: una serie anual
+    no tiene datos mensuales.
+    """
+    return _ORDEN.index(origen) <= _ORDEN.index(destino)
+
+
+def frecuencia_inicial(frecuencias: list[str]) -> str:
+    """La frecuencia más común entre las series; en empate, la menos frecuente.
+
+    En empate se elige la menos frecuente porque así se ven todas las empatadas.
     """
     if not frecuencias:
-        return []
-    menor = max(_ORDEN.index(f) for f in frecuencias)
-    return _ORDEN[menor:]
+        return "M"
+    cuenta = Counter(frecuencias)
+    return max(cuenta, key=lambda f: (cuenta[f], _ORDEN.index(f)))
 
 
-def a_frecuencia(df: pd.DataFrame, origen: str, destino: str, metodo: str) -> pd.DataFrame:
-    """Lleva ``df`` de la frecuencia ``origen`` a ``destino`` con ``metodo``.
+def motivo_oculta(origen: str, destino: str) -> str:
+    """Por qué una serie no se muestra en la frecuencia ``destino`` y cómo verla."""
+    opciones = [FRECUENCIAS[f] for f in _ORDEN[_ORDEN.index(origen) :]]
+    cambio = _enumerar(opciones, "o")
+    return (
+        f"No se publica {_POR[destino]}, solo {_CADA[origen]}. "
+        f"Cambia la frecuencia a {cambio} para verla."
+    )
 
-    Un periodo sin ningún dato queda vacío (no cero), también con la suma.
+
+def nota_promedio(frecuencias: list[str], destino: str) -> str:
+    """Aviso de qué series se promedian para llegar a ``destino``; vacío si ninguna."""
+    convertidas = [f for f in _ORDEN if f in frecuencias and f != destino]
+    convertidas = [f for f in convertidas if se_puede_ver(f, destino)]
+    if not convertidas:
+        return ""
+    plurales = _enumerar([_PLURAL[f] for f in convertidas], "y")
+    return f"Las series {plurales} se muestran como promedio {_ADJETIVO[destino]}."
+
+
+def _enumerar(palabras: list[str], conjuncion: str) -> str:
+    """'a', 'a y b', 'a, b y c'."""
+    if len(palabras) == 1:
+        return palabras[0]
+    return f"{', '.join(palabras[:-1])} {conjuncion} {palabras[-1]}"
+
+
+def a_frecuencia(df: pd.DataFrame, origen: str, destino: str) -> pd.DataFrame:
+    """Lleva ``df`` de la frecuencia ``origen`` a ``destino`` con el promedio del periodo.
+
+    Un periodo sin ningún dato queda vacío.
     """
-    if _ORDEN.index(destino) < _ORDEN.index(origen):
+    if not se_puede_ver(origen, destino):
         raise ValueError(
             f"No se puede pasar de {FRECUENCIAS[origen].lower()} a "
             f"{FRECUENCIAS[destino].lower()}: solo se puede bajar de frecuencia."
         )
     if destino == origen:
         return df
-    grupos = df.resample(_REGLA[destino])
-    if metodo == "promedio":
-        out = grupos.mean()
-    elif metodo == "ultimo":
-        out = grupos.last()
-    elif metodo == "suma":
-        out = grupos.sum(min_count=1)
-    else:
-        raise ValueError(f"Método desconocido: {metodo}.")
+    out = df.resample(_REGLA[destino]).mean()
     out.index.name = df.index.name
     return out
-
-
-def transformar(df: pd.DataFrame, tipo: str, frecuencia: str, ventana: int = 3) -> pd.DataFrame:
-    """Aplica una transformación a cada columna de ``df``."""
-    if tipo == "nivel":
-        return df
-    if tipo == "var_periodo":
-        return df.pct_change(fill_method=None) * 100
-    if tipo == "var_anual":
-        return _var_anual(df, frecuencia)
-    if tipo == "indice":
-        return df.apply(_indice)
-    if tipo == "promedio_movil":
-        return df.rolling(ventana, min_periods=ventana).mean()
-    raise ValueError(f"Transformación desconocida: {tipo}.")
-
-
-def _var_anual(df: pd.DataFrame, frecuencia: str) -> pd.DataFrame:
-    if frecuencia in PERIODOS_POR_ANIO:
-        # Por fecha y no por posición: si faltan periodos, no se compara con otro año.
-        anterior = df.copy()
-        anterior.index = anterior.index + pd.DateOffset(years=1)
-        anterior = anterior.reindex(df.index)
-    else:
-        # Diaria: el último dato disponible hasta la misma fecha del año anterior.
-        anterior = pd.DataFrame(
-            {
-                col: df[col]
-                .dropna()
-                .reindex(df.index - pd.DateOffset(years=1), method="ffill")
-                .to_numpy()
-                for col in df.columns
-            },
-            index=df.index,
-        )
-    return (df / anterior - 1) * 100
-
-
-def _indice(serie: pd.Series) -> pd.Series:
-    validos = serie.dropna()
-    if validos.empty or validos.iloc[0] == 0:
-        return serie * float("nan")
-    return serie / validos.iloc[0] * 100
-
-
-def recortar(df: pd.DataFrame, inicio: pd.Timestamp, fin: pd.Timestamp) -> pd.DataFrame:
-    return df.loc[(df.index >= inicio) & (df.index <= fin)]
 
 
 def correlacion(x: pd.Series, y: pd.Series) -> tuple[float, int]:
